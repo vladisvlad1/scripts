@@ -979,15 +979,31 @@ pcall(function()
     end
 end)
 
--- Egg models that exist in the current world (always present in Rendered.Generic)
+-- The hatchable egg of that name in the current world. The real eggs live in Rendered.Chunker;
+-- Rendered.Generic also holds decorative copies (e.g. ~20 "Common Egg" around the spawn), so
+-- Chunker wins and, among several, the nearest one is used.
 local function eggModel(name)
     local r = workspace:FindFirstChild("Rendered")
-    local g = r and r:FindFirstChild("Generic")
-    local m = g and g:FindFirstChild(name)
-    if m and m:IsA("Model") then return m end
-    local c = r and r:FindFirstChild("Chunker")
-    m = c and c:FindFirstChild(name)
-    return (m and m:IsA("Model")) and m or nil
+    if not (r and name) then return nil end
+    local char = LP.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    -- there are several folders called "Chunker" (FindFirstChild only sees the first, often empty)
+    for _, folder in ipairs({ "Chunker", "Generic" }) do
+        local best, bestD
+        for _, f in ipairs(r:GetChildren()) do
+            if f.Name == folder then
+                for _, m in ipairs(f:GetChildren()) do
+                    if m.Name == name and m:IsA("Model") then
+                        local ok, p = pcall(function() return m:GetPivot().Position end)
+                        local dist = (ok and hrp) and (p - hrp.Position).Magnitude or 0
+                        if not bestD or dist < bestD then best, bestD = m, dist end
+                    end
+                end
+            end
+        end
+        if best then return best end
+    end
+    return nil
 end
 
 local function maxHatch(d)
@@ -1322,6 +1338,13 @@ toggle(EggGroup, "Auto Hatch", "Hatches the selected egg (max per hatch), walks 
             eggProblem = "Eggs: pick an egg first"
         elseif not eggModel(name) then
             eggProblem = "Eggs: " .. name .. " is not in this world"
+            -- fly to the egg's world / island / the event (not while another feature moves the character)
+            local busy = Hub.EnchantBusy or Hub.BPBusy or Hub.Flags.AutoGifts or chestBusy
+            if not busy and Hub.TravelToEgg and os.clock() >= (Hub.EggTravelAt or 0) then
+                Hub.EggTravelAt = os.clock() + 20
+                eggProblem = "Eggs: travelling to " .. name
+                Hub.TravelToEgg(name)
+            end
         elseif not d then
             eggProblem = "Eggs: waiting for data"
         else
@@ -2527,16 +2550,33 @@ local function endTrip()
     end
     -- Auto Hatch: make sure the hatch egg is actually reachable from where we ended up
     local egg = Hub.Flags.AutoHatch and Hub.Flags["Egg:Selected"]
-    if egg and not eggModel(egg) then
+    if egg then
         doing = "going back to " .. egg
-        local paths = { EVENT_SPAWN_PATH }
-        for _, pth in ipairs(eggPaths(egg)) do table.insert(paths, pth) end
-        for _, path in ipairs(paths) do
-            if go(path, function() return eggModel(egg) ~= nil end, 12) then break end
-        end
-        if eggModel(egg) then task.wait(0.5); tpToEgg(egg) end
+        if not eggModel(egg) then Hub.TravelToEgg(egg) end
+        if eggModel(egg) then task.wait(0.3); tpToEgg(egg) end
     end
     Hub.BPBusy = false
+end
+
+-- Go wherever the egg stands: event eggs (no world in their data) at the event,
+-- others at their island / world (the Overworld hatching zone is tried too)
+function Hub.TravelToEgg(egg)
+    local e = EggsData[egg]
+    local paths = {}
+    if not (e and e.World) then table.insert(paths, EVENT_SPAWN_PATH) end
+    local own = eggPaths(egg)
+    for i = #own, 1, -1 do table.insert(paths, own[i]) end -- island / world first, hatching zone last
+    if e and e.World then table.insert(paths, EVENT_SPAWN_PATH) end
+    for _, path in ipairs(paths) do
+        if eggModel(egg) then break end
+        go(path, function() return eggModel(egg) ~= nil end, 12)
+    end
+    if eggModel(egg) then
+        task.wait(0.3)
+        tpToEgg(egg)
+        return true
+    end
+    return false
 end
 
 local RUN = { egg = eggJob, pickups = withBestTeam }
